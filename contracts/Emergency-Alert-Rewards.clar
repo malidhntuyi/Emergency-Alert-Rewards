@@ -8,6 +8,7 @@
 (define-constant ERR-ALREADY-VOTED (err u106))
 (define-constant ERR-INVALID-SEVERITY (err u107))
 (define-constant ERR-REWARD-ALREADY-CLAIMED (err u108))
+(define-constant ERR-ALERT-EXPIRED (err u109))
 
 (define-constant ALERT-STATUS-PENDING u0)
 (define-constant ALERT-STATUS-VERIFIED u1)
@@ -21,6 +22,7 @@
 
 (define-constant BASE-REWARD u1000000)
 (define-constant VERIFICATION-THRESHOLD u3)
+(define-constant ALERT-EXPIRATION-WINDOW u144)
 
 (define-data-var next-alert-id uint u1)
 (define-data-var contract-balance uint u0)
@@ -91,6 +93,10 @@
 
 (define-private (is-valid-severity (severity uint))
     (and (>= severity SEVERITY-LOW) (<= severity SEVERITY-CRITICAL))
+)
+
+(define-private (is-alert-expired (alert-timestamp uint))
+    (> (- burn-block-height alert-timestamp) ALERT-EXPIRATION-WINDOW)
 )
 
 (define-private (update-user-stats
@@ -230,6 +236,9 @@
         (asserts! (is-eq (get status alert) ALERT-STATUS-PENDING)
             ERR-INVALID-STATUS
         )
+        (asserts! (not (is-alert-expired (get timestamp alert)))
+            ERR-ALERT-EXPIRED
+        )
         (asserts! (>= stake-amount (var-get minimum-stake))
             ERR-INSUFFICIENT-FUNDS
         )
@@ -335,6 +344,7 @@
                 (is-eq (get status alert) ALERT-STATUS-VERIFIED)
                 (is-eq (get status alert) ALERT-STATUS-REJECTED)
                 (is-eq (get status alert) ALERT-STATUS-RESOLVED)
+                (is-alert-expired (get timestamp alert))
             )
             ERR-INVALID-STATUS
         )
@@ -344,5 +354,18 @@
             alert-id: alert-id,
         })
         (ok stake-amount)
+    )
+)
+
+(define-public (expire-alert (alert-id uint))
+    (let ((alert (unwrap! (get-alert alert-id) ERR-NOT-FOUND)))
+        (asserts! (is-eq (get status alert) ALERT-STATUS-PENDING)
+            ERR-INVALID-STATUS
+        )
+        (asserts! (is-alert-expired (get timestamp alert)) ERR-ALERT-EXPIRED)
+        (map-set alerts { alert-id: alert-id }
+            (merge alert { status: ALERT-STATUS-REJECTED })
+        )
+        (ok true)
     )
 )
