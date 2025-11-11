@@ -369,3 +369,118 @@
         (ok true)
     )
 )
+
+(define-map sponsor-pools
+    { alert-id: uint }
+    { total: uint }
+)
+
+(define-map sponsorships
+    {
+        alert-id: uint,
+        sponsor: principal,
+    }
+    { amount: uint }
+)
+
+(define-read-only (get-sponsor-pool (alert-id uint))
+    (default-to { total: u0 } (map-get? sponsor-pools { alert-id: alert-id }))
+)
+
+(define-read-only (get-sponsorship
+        (alert-id uint)
+        (sponsor principal)
+    )
+    (map-get? sponsorships {
+        alert-id: alert-id,
+        sponsor: sponsor,
+    })
+)
+
+(define-public (sponsor-alert
+        (alert-id uint)
+        (amount uint)
+    )
+    (let (
+            (alert (unwrap! (get-alert alert-id) ERR-NOT-FOUND))
+            (pool (default-to { total: u0 }
+                (map-get? sponsor-pools { alert-id: alert-id })
+            ))
+            (existing (default-to { amount: u0 }
+                (map-get? sponsorships {
+                    alert-id: alert-id,
+                    sponsor: tx-sender,
+                })
+            ))
+            (new-amount (+ (get amount existing) amount))
+            (new-total (+ (get total pool) amount))
+        )
+        (asserts! (is-eq (get status alert) ALERT-STATUS-PENDING)
+            ERR-INVALID-STATUS
+        )
+        (asserts! (> amount u0) ERR-INSUFFICIENT-FUNDS)
+        (asserts! (not (is-alert-expired (get timestamp alert)))
+            ERR-ALERT-EXPIRED
+        )
+        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+        (map-set sponsorships {
+            alert-id: alert-id,
+            sponsor: tx-sender,
+        } { amount: new-amount }
+        )
+        (map-set sponsor-pools { alert-id: alert-id } { total: new-total })
+        (ok new-amount)
+    )
+)
+
+(define-public (cancel-sponsorship (alert-id uint))
+    (let (
+            (alert (unwrap! (get-alert alert-id) ERR-NOT-FOUND))
+            (rec (unwrap!
+                (map-get? sponsorships {
+                    alert-id: alert-id,
+                    sponsor: tx-sender,
+                })
+                ERR-NOT-FOUND
+            ))
+            (amount (get amount rec))
+            (pool (default-to { total: u0 }
+                (map-get? sponsor-pools { alert-id: alert-id })
+            ))
+            (allowed (or
+                (is-eq (get status alert) ALERT-STATUS-PENDING)
+                (is-eq (get status alert) ALERT-STATUS-REJECTED)
+                (is-alert-expired (get timestamp alert))
+            ))
+            (new-total (- (get total pool) amount))
+        )
+        (asserts! allowed ERR-INVALID-STATUS)
+        (try! (as-contract (stx-transfer? amount tx-sender tx-sender)))
+        (map-delete sponsorships {
+            alert-id: alert-id,
+            sponsor: tx-sender,
+        })
+        (map-set sponsor-pools { alert-id: alert-id } { total: new-total })
+        (ok amount)
+    )
+)
+
+(define-public (claim-sponsor-bonus (alert-id uint))
+    (let (
+            (alert (unwrap! (get-alert alert-id) ERR-NOT-FOUND))
+            (pool (default-to { total: u0 }
+                (map-get? sponsor-pools { alert-id: alert-id })
+            ))
+            (amount (get total pool))
+        )
+        (asserts! (is-eq (get reporter alert) tx-sender) ERR-UNAUTHORIZED)
+        (asserts!
+            (or (is-eq (get status alert) ALERT-STATUS-VERIFIED) (is-eq (get status alert) ALERT-STATUS-RESOLVED))
+            ERR-INVALID-STATUS
+        )
+        (asserts! (> amount u0) ERR-INSUFFICIENT-FUNDS)
+        (try! (as-contract (stx-transfer? amount tx-sender (get reporter alert))))
+        (map-set sponsor-pools { alert-id: alert-id } { total: u0 })
+        (ok amount)
+    )
+)
